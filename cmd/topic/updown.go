@@ -417,6 +417,10 @@ func cmdEnsureDispatcher(args []string) error {
 	// And it is the keeper for the profile's daemons (Fabrik, Pruefer): the same
 	// five-minute cycle restarts any that are down. See daemons.go.
 	defer ensureDaemons(configDir)
+	// And once a day it reads this profile's login (and its remote hosts'), and warns
+	// the Dispatcher when one is about to end. Deferred, so it runs after
+	// the Dispatcher it reports to has been brought up. See auth.go.
+	defer checkLoginsDaily(name, configDir)
 	if isUp(profileTag(configDir), name) {
 		// Up is not the same as working: a Dispatcher whose profile lost its sign-in sits
 		// at its prompt with Remote Control off. Say so on every sweep, and fail, so the

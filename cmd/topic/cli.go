@@ -132,6 +132,19 @@ what makes hand-off possible.
                               Chat with topics from Slack, one channel per topic.
                               setup once, then: topic slack link "<name>" <channel>.
                               A message to a down topic can start it (reply up).
+  topic auth-status           When each Claude login ends: every profile with an
+                              agent, plus the remote hosts in each profile's
+                              topics/auth-hosts.json. Sign-ins end on a fixed date;
+                              the keeper warns the Dispatcher 5 days ahead.
+  topic relogin <profile|host> [--code <code> | --cancel]
+                              Sign a profile or host in again. Prints the sign-in
+                              URL; finish with --code and the code the page shows
+                              (asked for directly when run in a terminal).
+  topic memory-sync           Commit, pull and push the shared Claude memory repo
+                              (~/dev/memory, or --repo / $TOPIC_MEMORY_REPO). Run by
+                              a machine-wide launchd agent every 5 minutes
+                              (./install.sh --memory-sync). Never forces: a conflict
+                              is aborted and logged for a human. -v says more.
   topic doctor                Whether this binary can hold a macOS permission
                               decision — run it if a dialog keeps naming ` + "`topic`" + `.
 
@@ -205,6 +218,28 @@ func main() {
 	if wantsHelp(cmd, args) {
 		fmt.Print(commandHelp(cmd))
 		return
+	}
+
+	// The registry is keyed by slug, so "org-rationalization" or "org rationalization"
+	// find the record for "Org Rationalization" — but tmux sessions, peer names and the
+	// Remote Control name all use the display name. A command that carried the typed
+	// spelling on found no tmux session and called a live topic down. So once the record
+	// is found, every command works with the name it stores.
+	switch cmd {
+	case "up", "down", "set-args", "status", "forget", "adopt", "move", "rename", "rebridge", "handoff-swap":
+		if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+			args = append([]string{canonicalName(p.topicsRoot, args[0])}, args[1:]...)
+		}
+	}
+	if cmd == "fork" {
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == "--" {
+				break
+			}
+			if args[i] == "--from" {
+				args[i+1] = canonicalName(p.topicsRoot, args[i+1])
+			}
+		}
 	}
 
 	var err error
@@ -284,6 +319,12 @@ func main() {
 		err = cmdDaemon(append(args, p.configDir))
 	case "doctor":
 		err = cmdDoctor(args)
+	case "auth-status":
+		err = cmdAuthStatus(args)
+	case "relogin":
+		err = cmdRelogin(args)
+	case "memory-sync":
+		err = cmdMemorySync(args)
 
 	// ---- low-level helpers, kept for debugging -----------------------------------
 	case "get":
@@ -305,6 +346,15 @@ func main() {
 	if err != nil {
 		fail("%v", err)
 	}
+}
+
+// canonicalName is the display name stored in the record a name resolves to, or the
+// name as given when there is no such record (a topic about to be created).
+func canonicalName(topicsRoot, name string) string {
+	if stored := regGet(topicsRoot, name, "name"); stored != "" {
+		return stored
+	}
+	return name
 }
 
 func isHelpFlag(a string) bool { return a == "-h" || a == "--help" }

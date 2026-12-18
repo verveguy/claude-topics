@@ -13,6 +13,9 @@
 #   ./install.sh --default  allow installing the default profile (see below)
 #   ./install.sh --force    replace existing files, backing them up to *.bak
 #   ./install.sh --uninstall
+#   ./install.sh --memory-sync [--uninstall]
+#                           the machine-wide agent that commits, pulls and pushes the
+#                           shared memory repo (TOPIC_MEMORY_REPO, or ~/dev/memory)
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -37,13 +40,14 @@ PLIST_DEST="$HOME/Library/LaunchAgents/$PLIST_LABEL.plist"
 LEGACY_PLIST="$HOME/Library/LaunchAgents/com.verveguy.claude-dispatcher$PROFILE_SUFFIX.plist"
 LOG_PATH="$HOME/Library/Logs/claude-dispatcher$PROFILE_SUFFIX.log"
 
-FORCE=0; UNINSTALL=0; ALL=0; DEFAULT_OK=0
+FORCE=0; UNINSTALL=0; ALL=0; DEFAULT_OK=0; MEMSYNC=0
 for a in "$@"; do
   case "$a" in
     --force) FORCE=1 ;;
     --uninstall) UNINSTALL=1 ;;
     --all) ALL=1 ;;
     --default) DEFAULT_OK=1 ;;
+    --memory-sync) MEMSYNC=1 ;;
     *) echo "unknown option: $a" >&2; exit 2 ;;
   esac
 done
@@ -56,6 +60,7 @@ AGENTS_DIR="$HOME/Library/LaunchAgents"
 # that agent was rendered for. The agent's own EnvironmentVariables are the record
 # of which profile it serves; no CLAUDE_CONFIG_DIR there means the default profile.
 if [[ $ALL -eq 1 ]]; then
+  [[ $MEMSYNC -eq 1 ]] && { echo "--all and --memory-sync cannot be combined: the memory agent is one per machine" >&2; exit 2; }
   [[ $UNINSTALL -eq 1 ]] && { echo "--all and --uninstall cannot be combined" >&2; exit 2; }
   pass=(); [[ $FORCE -eq 1 ]] && pass+=(--force)
   shopt -s nullglob
@@ -78,7 +83,7 @@ fi
 # Dispatcher) for a profile you do not use. So with CLAUDE_CONFIG_DIR unset, go ahead
 # only when that is plainly meant: the default profile is already installed, nothing
 # is installed yet (a first install), or --default says so.
-if [[ "$CLAUDE_DIR" == "$HOME/.claude" && $DEFAULT_OK -eq 0 ]]; then
+if [[ "$CLAUDE_DIR" == "$HOME/.claude" && $DEFAULT_OK -eq 0 && $MEMSYNC -eq 0 ]]; then
   shopt -s nullglob
   others=("$AGENTS_DIR"/io.github.verveguy.claude-dispatcher-*.plist)
   shopt -u nullglob
@@ -129,6 +134,34 @@ install_bin() {
   say "installed $dest (copy of $src)"
 }
 
+# --memory-sync: one agent per MACHINE, not per profile — memory belongs to the user,
+# and every profile reads the same repo. So none of the profile steps apply.
+MEMSYNC_LABEL="io.github.verveguy.claude-memory-sync"
+MEMSYNC_PLIST="$AGENTS_DIR/$MEMSYNC_LABEL.plist"
+if [[ $MEMSYNC -eq 1 ]]; then
+  if [[ $UNINSTALL -eq 1 ]]; then
+    if [[ -f "$MEMSYNC_PLIST" ]]; then
+      launchctl unload "$MEMSYNC_PLIST" 2>/dev/null || true
+      rm -f "$MEMSYNC_PLIST"; say "removed $MEMSYNC_PLIST"
+    else
+      say "not installed: $MEMSYNC_PLIST"
+    fi
+    exit 0
+  fi
+  MEMORY_REPO="${TOPIC_MEMORY_REPO:-$HOME/dev/memory}"
+  "$REPO/scripts/build.sh" || exit 1
+  echo "Installing the memory-sync agent (machine-wide)"
+  install_bin "$REPO/bin/topic" "$BIN/topic"
+  [[ -d "$MEMORY_REPO/.git" ]] || say "note: $MEMORY_REPO is not a git repo (yet); the agent will skip until it is"
+  sed -e "s|__HOME__|$HOME|g" -e "s|__MEMORY_REPO__|$MEMORY_REPO|g" \
+    "$REPO/launchd/$MEMSYNC_LABEL.plist.template" > "$MEMSYNC_PLIST"
+  say "rendered $MEMSYNC_PLIST (repo: $MEMORY_REPO)"
+  launchctl unload "$MEMSYNC_PLIST" 2>/dev/null || true
+  launchctl load -w "$MEMSYNC_PLIST"
+  say "loaded: syncs now, then every 5 minutes. Log: ~/Library/Logs/claude-memory-sync.log"
+  exit 0
+fi
+
 if [[ $UNINSTALL -eq 1 ]]; then
   echo "Uninstalling…"
   for p in "$PLIST_DEST" "$LEGACY_PLIST"; do
@@ -137,9 +170,9 @@ if [[ $UNINSTALL -eq 1 ]]; then
     rm -f "$p"; say "removed $p"
   done
   # The binary is shared by every profile: keep it while another profile's agent uses it.
-  others=$(ls "$HOME"/Library/LaunchAgents/{io.github,com}.verveguy.claude-dispatcher*.plist 2>/dev/null | wc -l | tr -d ' ')
+  others=$(ls "$HOME"/Library/LaunchAgents/{io.github,com}.verveguy.claude-{dispatcher,memory-sync}*.plist 2>/dev/null | wc -l | tr -d ' ')
   if [[ "$others" -gt 0 ]]; then
-    say "kept $BIN/topic: $others other profile agent(s) still use it"
+    say "kept $BIN/topic: $others other agent(s) still use it"
   elif [[ -L "$BIN/topic" ]] || is_our_binary "$BIN/topic"; then
     rm -f "$BIN/topic"; say "removed $BIN/topic"
   fi

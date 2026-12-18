@@ -70,7 +70,10 @@ var (
 	procUnlockFileEx = kernel32.NewProc("UnlockFileEx")
 )
 
-const lockfileExclusiveLock = 0x2
+const (
+	lockfileExclusiveLock   = 0x2
+	lockfileFailImmediately = 0x1
+)
 
 // lockFile takes an exclusive lock on f's first byte, blocking until it is free. There
 // is no flock on Windows; LockFileEx is the equivalent, and is released when the handle
@@ -82,6 +85,13 @@ func lockFile(f *os.File) error {
 		return err
 	}
 	return nil
+}
+
+// tryLockFile is lockFile without the wait: false if another process holds it.
+func tryLockFile(f *os.File) bool {
+	var ol syscall.Overlapped
+	r, _, _ := procLockFileEx.Call(f.Fd(), lockfileExclusiveLock|lockfileFailImmediately, 0, 1, 0, uintptr(unsafe.Pointer(&ol)))
+	return r != 0
 }
 
 func unlockFile(f *os.File) {
