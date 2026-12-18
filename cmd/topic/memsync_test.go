@@ -106,8 +106,9 @@ func TestMemorySyncConflictAbortsAndNeverForces(t *testing.T) {
 	remoteHead := run(t, remote, "git", "rev-parse", "HEAD")
 
 	write(t, filepath.Join(b, memFile), "- from b\n")
-	if err := cmdMemorySync([]string{"--repo", b}); err == nil {
-		t.Fatal("a conflicting sync should report an error")
+	// Logged once, not returned: an error would add a line to the log every 5 minutes.
+	if err := cmdMemorySync([]string{"--repo", b}); err != nil {
+		t.Fatal(err)
 	}
 	if got := run(t, remote, "git", "rev-parse", "HEAD"); got != remoteHead {
 		t.Error("the remote moved: a conflicting sync pushed")
@@ -176,5 +177,59 @@ func TestMoveWarnsAboutUnmigratedMemory(t *testing.T) {
 	write(t, filepath.Join(work, ".claude", "settings.local.json"), `{"autoMemoryDirectory": "~/dev/memory/projects/w"}`)
 	if out := captureStderr(t, func() { warnUnmigratedMemory(cfg, work, nil) }); out != "" {
 		t.Errorf("a configured project needs no warning, got %q", out)
+	}
+}
+
+// An autostash that cannot be re-applied: git exits 0 from the pull and leaves conflict
+// markers behind. Nothing may be pushed, and no later run may commit the markers.
+func TestMemorySyncAutostashConflictIsNotCommitted(t *testing.T) {
+	remote, a, b := memoryFixture(t)
+	write(t, filepath.Join(a, "README.md"), "from a\n")
+	run(t, a, "git", "commit", "-q", "-am", "a edits the readme")
+	run(t, a, "git", "push", "-q")
+
+	write(t, filepath.Join(b, "projects", "p", "new.md"), "b's memory\n")
+	write(t, filepath.Join(b, "README.md"), "b's uncommitted edit\n") // autostashed
+	if err := cmdMemorySync([]string{"--repo", b}); err != nil {
+		t.Fatal(err)
+	}
+	head := run(t, remote, "git", "rev-parse", "HEAD")
+	if err := cmdMemorySync([]string{"--repo", b}); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(t, remote, "git", "rev-parse", "HEAD"); got != head {
+		t.Error("a run pushed while conflict markers were in the tree")
+	}
+	grep := exec.Command("git", "grep", "-c", "<<<<<<<", "HEAD")
+	grep.Dir = remote
+	if out, _ := grep.Output(); len(out) > 0 { // exit 1 with no output: no markers
+		t.Errorf("conflict markers reached the remote: %s", out)
+	}
+}
+
+// An empty user/ must not break the commit: `git commit -- user` fails when git knows
+// no file under it.
+func TestMemorySyncEmptyUserDir(t *testing.T) {
+	remote, a, _ := memoryFixture(t)
+	os.MkdirAll(filepath.Join(a, "user"), 0o755)
+	write(t, filepath.Join(a, "projects", "p", "x.md"), "x\n")
+	if err := cmdMemorySync([]string{"--repo", a}); err != nil {
+		t.Fatal(err)
+	}
+	if n := run(t, remote, "git", "rev-list", "--count", "HEAD"); n != "2" {
+		t.Errorf("remote has %s commits, want 2", n)
+	}
+}
+
+// $HOME/.claude is the default profile's user scope, not a project: its catch-all
+// autoMemoryDirectory must not silence the warning for every project under $HOME.
+func TestHasAutoMemoryDirIgnoresUserScope(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	write(t, filepath.Join(home, ".claude", "settings.json"), `{"autoMemoryDirectory": "~/dev/memory/projects/_unscoped"}`)
+	proj := filepath.Join(home, "dev", "proj")
+	os.MkdirAll(proj, 0o755)
+	if hasAutoMemoryDir(proj) {
+		t.Error("the user-scope catch-all counted as the project's own setting")
 	}
 }

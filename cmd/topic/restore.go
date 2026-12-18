@@ -81,12 +81,14 @@ func cmdSessionEnded(args []string) error {
 // flagged by cycle down, and not running now. up is injected so tests need no tmux.
 func restoreCandidates(topicsRoot string, only []string, up func(name string) bool) []string {
 	want := map[string]bool{}
+	// By slug, as the registry is: `topic restore org-rationalization` means the topic
+	// stored as "Org Rationalization".
 	for _, n := range only {
-		want[n] = true
+		want[slugify(n)] = true
 	}
 	var out []string
 	for _, name := range topicNames(topicsRoot) {
-		if len(want) > 0 && !want[name] {
+		if len(want) > 0 && !want[slugify(name)] {
 			continue
 		}
 		m := load(topicFile(topicsRoot, name))

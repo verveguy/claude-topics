@@ -1,6 +1,9 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -46,6 +49,7 @@ func TestInputBoxEmpty(t *testing.T) {
 		{"blank", "❯ ", true},
 		{"dim suggestion", "\x1b[39m❯ \x1b[2msend /exit to linuxbox ops\x1b[0m", true},
 		{"a draft", "❯ merge the six PRs", false},
+		{"a draft whose first line is empty", "❯\u00a0\n  second line of it", false},
 	}
 	for _, c := range cases {
 		pane := "some conversation\n" + rule + "\n" + c.line + "\n" + rule + "\n  ⏵⏵ auto mode on\n"
@@ -56,5 +60,26 @@ func TestInputBoxEmpty(t *testing.T) {
 	}
 	if _, err := inputBoxEmpty("no box here\n"); err == nil {
 		t.Error("a pane with no input box should be an error, not empty")
+	}
+}
+
+// Signed out, `claude auth status` exits 1. That must read as "signed out" (and so be
+// warned about, and re-loginable), not as "could not check".
+func TestSignedOutIsAnAnswerNotAnError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("posix shell")
+	}
+	bin := t.TempDir()
+	fake := "#!/bin/sh\necho 'Not logged in. Run claude auth login to authenticate.'\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	li := authTarget{label: "x", configDir: t.TempDir()}.login()
+	if li.err != nil || li.loggedIn {
+		t.Fatalf("got %+v", li)
+	}
+	if li.needsAttention(time.Now()) != "is signed out" {
+		t.Error("a signed-out login should be warned about")
 	}
 }

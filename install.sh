@@ -170,7 +170,12 @@ if [[ $UNINSTALL -eq 1 ]]; then
     rm -f "$p"; say "removed $p"
   done
   # The binary is shared by every profile: keep it while another profile's agent uses it.
-  others=$(ls "$HOME"/Library/LaunchAgents/{io.github,com}.verveguy.claude-{dispatcher,memory-sync}*.plist 2>/dev/null | wc -l | tr -d ' ')
+  # An array under nullglob, not `ls | wc`: a pattern that matches nothing makes ls
+  # fail, and set -e would then abort the uninstall halfway.
+  shopt -s nullglob
+  agents=("$AGENTS_DIR"/{io.github,com}.verveguy.claude-dispatcher*.plist "$AGENTS_DIR"/io.github.verveguy.claude-memory-sync*.plist)
+  shopt -u nullglob
+  others=${#agents[@]}
   if [[ "$others" -gt 0 ]]; then
     say "kept $BIN/topic: $others other agent(s) still use it"
   elif [[ -L "$BIN/topic" ]] || is_our_binary "$BIN/topic"; then

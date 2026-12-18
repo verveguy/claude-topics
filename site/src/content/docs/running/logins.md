@@ -9,6 +9,8 @@ Control, so every profile that runs topics needs signing in again each month. Mi
 its sessions stay up but stop answering: the status bar says *Not logged in · Run /login*,
 and Remote Control is off.
 
+Not supported on Windows yet: these commands rely on a POSIX shell and tmux.
+
 ## When each one ends
 
 ```bash
@@ -69,7 +71,8 @@ topic relogin work --cancel
 ```
 
 The code is pasted in through a tmux buffer, so its `#` reaches Claude intact. `relogin`
-then checks `auth status` and only reports success if the sign-in really moved later. A
+then checks that `claude auth login` succeeded and that `auth status` shows the target
+signed in. A
 rejected code is reported with what Claude said. After a profile signs in again, it names
 any of its topics whose panes still say signed out.
 

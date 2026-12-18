@@ -224,7 +224,8 @@ func main() {
 	// find the record for "Org Rationalization" — but tmux sessions, peer names and the
 	// Remote Control name all use the display name. A command that carried the typed
 	// spelling on found no tmux session and called a live topic down. So once the record
-	// is found, every command works with the name it stores.
+	// is found, these commands work with the name it stores. (restore matches by slug,
+	// and slack link/unlink canonicalise inside linkTopic and slackUnlinkTopic.)
 	switch cmd {
 	case "up", "down", "set-args", "status", "forget", "adopt", "move", "rename", "rebridge", "handoff-swap":
 		if len(args) > 0 && !strings.HasPrefix(args[0], "-") {

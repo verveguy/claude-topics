@@ -30,11 +30,21 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 )
 
 const loginWarnDays = 5
+
+// Everything here runs through /bin/sh and a POSIX tmux, which native topic.exe on
+// Windows does not have (its tmux goes through MSYS2). Not supported there yet.
+func authUnsupported() error {
+	if runtime.GOOS == "windows" {
+		return fmt.Errorf("auth-status and relogin are not supported on Windows yet")
+	}
+	return nil
+}
 
 type authHost struct {
 	Name   string `json:"name"`
@@ -113,13 +123,17 @@ func (t authTarget) command(ctx context.Context, line string) *exec.Cmd {
 	if t.host.User != "" {
 		remote = "sudo -n -u " + shq(t.host.User) + " -H " + remote
 	}
-	return exec.CommandContext(ctx, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", t.host.SSH, remote)
+	return exec.CommandContext(ctx, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+		"-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2", t.host.SSH, remote)
 }
 
 func (t authTarget) run(timeout time.Duration, line, stdin string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := t.command(ctx, line)
+	// The context kills the direct child only; a grandchild holding the output pipe
+	// would otherwise keep CombinedOutput waiting past the timeout.
+	cmd.WaitDelay = 5 * time.Second
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
@@ -182,7 +196,9 @@ func parseAuthStatus(out string) loginInfo {
 func (t authTarget) login() loginInfo {
 	out, err := t.run(45*time.Second, t.claudeLine("auth", "status", "--text"), "")
 	li := parseAuthStatus(out)
-	if err != nil && !li.loggedIn {
+	// Signed out, `claude auth status` says so and exits 1. That is an answer, not a
+	// failure to ask: it is the state the warning and relogin exist for.
+	if err != nil && !li.loggedIn && !strings.Contains(out, "Not logged in") {
 		li.err = err
 	}
 	return li
@@ -250,6 +266,9 @@ func findAuthTarget(name string) (authTarget, error) {
 }
 
 func cmdAuthStatus(args []string) error {
+	if err := authUnsupported(); err != nil {
+		return err
+	}
 	if len(args) > 0 {
 		return fmt.Errorf("usage: topic auth-status")
 	}
@@ -291,6 +310,9 @@ var (
 )
 
 func cmdRelogin(args []string) error {
+	if err := authUnsupported(); err != nil {
+		return err
+	}
 	var name, code string
 	haveCode, cancel := false, false
 	for i := 0; i < len(args); i++ {
@@ -434,7 +456,11 @@ func finishRelogin(t authTarget, sess, code string) error {
 	}
 	after := t.login()
 	now := time.Now()
-	renewed := after.loggedIn && !after.earliest.IsZero() && after.earliest.After(before.earliest)
+	// Success is claude auth login exiting 0 with the target now signed in. A later end
+	// date confirms it, but cannot be required: an old Claude Code reports none, and a
+	// second sign-in on the same day leaves the window's first day where it was.
+	exitedOK := strings.Contains(pane, loginExitMarker+"0]")
+	renewed := after.loggedIn && (exitedOK || (!after.earliest.IsZero() && after.earliest.After(before.earliest)))
 	if !renewed {
 		// Leave the session for a second try only while it is still asking.
 		if strings.Contains(pane, loginExitMarker) {
@@ -522,11 +548,15 @@ func clearLoginAlert(configDir string) {
 // Dispatcher, which can tell the user on their phone. If the Dispatcher is busy, or
 // has a draft in its input box, the alert waits for a later sweep.
 func checkLoginsDaily(dispatcher, configDir string) {
+	if authUnsupported() != nil {
+		return
+	}
 	now := time.Now()
 	today := now.Format("2006-01-02")
 	s := readLoginState(configDir)
 	if s.Checked != today {
 		s.Checked = today
+		s.Pending = "" // a fresh reading replaces yesterday's undelivered alert
 		label := profileTag(configDir)
 		if label == "" {
 			label = "default"
@@ -576,6 +606,7 @@ var (
 func inputBoxEmpty(paneEsc string) (bool, error) {
 	lines := strings.Split(strings.TrimRight(paneEsc, "\n "), "\n")
 	rules := 0
+	below := false // text on a line under the ❯ line: a multi-line draft
 	for i := len(lines) - 1; i >= 0; i-- {
 		plain := strings.TrimSpace(ansiRe.ReplaceAllString(lines[i], ""))
 		if strings.HasPrefix(plain, "────") {
@@ -585,7 +616,16 @@ func inputBoxEmpty(paneEsc string) (bool, error) {
 			}
 			continue
 		}
+		if rules == 1 && !strings.Contains(plain, "❯") {
+			if strings.TrimSpace(strings.ReplaceAll(plain, "\u00a0", " ")) != "" {
+				below = true
+			}
+			continue
+		}
 		if rules == 1 && strings.Contains(plain, "❯") {
+			if below {
+				return false, nil
+			}
 			after := lines[i][strings.Index(lines[i], "❯")+len("❯"):]
 			after = ansiRe.ReplaceAllString(dimRe.ReplaceAllString(after, ""), "")
 			after = strings.TrimSpace(strings.ReplaceAll(after, " ", " "))

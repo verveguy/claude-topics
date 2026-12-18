@@ -141,9 +141,13 @@ func (s *memorySync) git(args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", s.repo}, args...)...)
 	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	if os.Getenv("GIT_SSH_COMMAND") == "" {
-		env = append(env, "GIT_SSH_COMMAND=ssh -o BatchMode=yes")
+		// BatchMode alone does not time out a stalled connection.
+		env = append(env, "GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4")
 	}
 	cmd.Env = env
+	// The context kills git, not the ssh it started, which holds the output pipe open:
+	// without WaitDelay a hung push would keep this run, and its lock, alive forever.
+	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.CombinedOutput()
 	text := strings.TrimSpace(string(out))
 	if ctx.Err() == context.DeadlineExceeded {
@@ -177,6 +181,14 @@ func (s *memorySync) run() error {
 		return nil
 	}
 
+	// Unresolved conflict markers, e.g. from an autostash that did not re-apply cleanly.
+	// `git add -A` would mark them resolved and the next commit would push the markers
+	// to every machine.
+	if u, _ := s.git("diff", "--name-only", "--diff-filter=U"); u != "" {
+		s.problem(true, "unresolved conflicts in %s (%s); not syncing until they are fixed by hand", s.repo, strings.ReplaceAll(u, "\n", ", "))
+		return nil
+	}
+
 	// A human is in the middle of something. Stay out of their way.
 	if s.gitDir("rebase-merge") || s.gitDir("rebase-apply") || fileExists(filepath.Join(s.repo, ".git", "MERGE_HEAD")) {
 		s.problem(true, "a rebase or merge is in progress in %s; not syncing until it is finished", s.repo)
@@ -204,6 +216,17 @@ func (s *memorySync) run() error {
 			s.problem(true, "%v", err)
 			return err
 		}
+		// A pathspec that matches nothing git knows of (an empty user/, say) makes
+		// `git commit -- <path>` fail, so keep only paths that hold tracked files.
+		var known []string
+		for _, p := range paths {
+			if out, _ := s.git("ls-files", "--", p); out != "" {
+				known = append(known, p)
+			}
+		}
+		paths = known
+	}
+	if len(paths) > 0 {
 		// Only these paths: anything else a human has staged stays theirs to commit.
 		if _, err := s.git(append([]string{"diff", "--cached", "--quiet", "--"}, paths...)...); err != nil {
 			host, _ := os.Hostname()
@@ -226,9 +249,18 @@ func (s *memorySync) run() error {
 			_, abortErr := s.git("rebase", "--abort")
 			s.problem(true, "CONFLICT pulling into %s; rebase aborted, local commits kept, nothing pushed. Resolve by hand: git -C %s pull --rebase%s\n%s",
 				s.repo, s.repo, abortNote(abortErr), out)
-			return fmt.Errorf("memory-sync: conflict in %s; see the log", s.repo)
+			// Logged once by problem(); returning an error too would print a line to the
+			// same log on every run until a human resolves it.
+			return nil
 		}
 		s.problem(true, "pull failed (offline?): %v", err)
+		return nil
+	}
+	// The rebase can succeed and the autostash then fail to re-apply: git exits 0 and
+	// leaves conflict markers in the working tree. Stop before pushing; the check at the
+	// top keeps later runs from committing the markers.
+	if u, _ := s.git("diff", "--name-only", "--diff-filter=U"); u != "" {
+		s.problem(true, "local edits conflicted with the pull in %s (%s); the stash is kept (git stash list). Resolve by hand", s.repo, strings.ReplaceAll(u, "\n", ", "))
 		return nil
 	}
 	if after, _ := s.git("rev-parse", "HEAD"); after != before {
@@ -271,7 +303,10 @@ func projectFolderOf(dir string) string { return nonAlnum.ReplaceAllString(dir, 
 // autoMemoryDirectory in its project settings, local or committed. The user-scope
 // catch-all does not count: it is not this project's memory.
 func hasAutoMemoryDir(dir string) bool {
-	for d := filepath.Clean(dir); ; d = filepath.Dir(d) {
+	// Stop below $HOME: $HOME/.claude is the default profile's user-scope settings,
+	// where a catch-all autoMemoryDirectory would otherwise count for every project.
+	home, _ := os.UserHomeDir()
+	for d := filepath.Clean(dir); d != home; d = filepath.Dir(d) {
 		for _, f := range []string{"settings.local.json", "settings.json"} {
 			if v, ok := load(filepath.Join(d, ".claude", f))["autoMemoryDirectory"]; ok && scalar(v) != "" {
 				return true
@@ -281,6 +316,7 @@ func hasAutoMemoryDir(dir string) bool {
 			return false
 		}
 	}
+	return false
 }
 
 // warnUnmigratedMemory warns when moving a topic would leave its project's auto memory

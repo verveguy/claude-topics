@@ -51,6 +51,11 @@ It never force-pushes and never resets.
 - **A conflict.** If the rebase conflicts, it is aborted and the local commits are kept.
   Nothing is pushed, and the log says so with `***`. Resolve it by hand with
   `git -C ~/dev/memory pull --rebase`. Until then each run tries again and stops again.
+- **Local edits that clash with the pull.** Uncommitted changes outside `projects/` and
+  `user/` are set aside for the pull and put back after it. If putting them back conflicts,
+  git leaves conflict markers and keeps the changes in `git stash list`. The sync stops
+  without pushing, and refuses to run while any file is still conflicted, so the markers
+  are never committed.
 - **Standing problems** are logged once, not every five minutes, and a line saying they are
   `resolved` follows when they clear. These are an unmounted volume or a missing repo
   (normal, quiet), a rebase or merge a human has in progress, a detached HEAD, a branch with

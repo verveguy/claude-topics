@@ -32,6 +32,10 @@ func TestRestoreCandidates(t *testing.T) {
 	if got, want := restoreCandidates(root, []string{"Cycled", "Exited"}, up), []string{"Cycled"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("candidates limited to names = %v, want %v", got, want)
 	}
+	// A slug, or any spelling with the same slug, names the stored topic.
+	if got, want := restoreCandidates(root, []string{"cycled"}, up), []string{"Cycled"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("by slug: got %v, want %v", got, want)
+	}
 }
 
 // The hook marks a session that ended by itself, and nothing else: `topic down` has
