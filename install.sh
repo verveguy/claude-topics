@@ -152,7 +152,8 @@ if [[ $MEMSYNC -eq 1 ]]; then
   "$REPO/scripts/build.sh" || exit 1
   echo "Installing the memory-sync agent (machine-wide)"
   install_bin "$REPO/bin/topic" "$BIN/topic"
-  [[ -d "$MEMORY_REPO/.git" ]] || say "note: $MEMORY_REPO is not a git repo (yet); the agent will skip until it is"
+  mkdir -p "$AGENTS_DIR" "$HOME/Library/Logs"
+  [[ -e "$MEMORY_REPO/.git" ]] || say "note: $MEMORY_REPO is not a git repo (yet); the agent will skip until it is"
   sed -e "s|__HOME__|$HOME|g" -e "s|__MEMORY_REPO__|$MEMORY_REPO|g" \
     "$REPO/launchd/$MEMSYNC_LABEL.plist.template" > "$MEMSYNC_PLIST"
   say "rendered $MEMSYNC_PLIST (repo: $MEMORY_REPO)"
@@ -224,6 +225,8 @@ mkdir -p "$BIN"
 install_bin "$REPO/bin/topic"   "$BIN/topic"
 
 link "$REPO/plugin"    "$PLUGIN_DEST"
+
+mkdir -p "$AGENTS_DIR" "$(dirname "$LOG_PATH")"
 
 # The plist cannot be a symlink to a template — launchd needs the real paths
 # baked in — so render it.

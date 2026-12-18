@@ -159,6 +159,19 @@ func (s *memorySync) git(args ...string) (string, error) {
 	return text, nil
 }
 
+// gitPathExists is gitDir for a file, such as MERGE_HEAD. Resolved through git, as .git
+// is a file, not a directory, in a linked worktree.
+func (s *memorySync) gitPathExists(name string) bool {
+	p, err := s.git("rev-parse", "--git-path", name)
+	if err != nil {
+		return false
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(s.repo, p)
+	}
+	return fileExists(p)
+}
+
 func (s *memorySync) gitDir(name string) bool {
 	p, err := s.git("rev-parse", "--git-path", name)
 	if err != nil {
@@ -190,7 +203,7 @@ func (s *memorySync) run() error {
 	}
 
 	// A human is in the middle of something. Stay out of their way.
-	if s.gitDir("rebase-merge") || s.gitDir("rebase-apply") || fileExists(filepath.Join(s.repo, ".git", "MERGE_HEAD")) {
+	if s.gitDir("rebase-merge") || s.gitDir("rebase-apply") || s.gitPathExists("MERGE_HEAD") {
 		s.problem(true, "a rebase or merge is in progress in %s; not syncing until it is finished", s.repo)
 		return nil
 	}
@@ -204,10 +217,13 @@ func (s *memorySync) run() error {
 		return nil
 	}
 
-	// 1. Commit what sessions wrote.
+	// 1. Commit what sessions wrote. A root is included if it is on disk or tracked in
+	// HEAD: a root deleted outright still has deletions to commit.
 	var paths []string
 	for _, p := range memorySyncPaths {
-		if _, err := os.Stat(filepath.Join(s.repo, p)); err == nil {
+		_, statErr := os.Stat(filepath.Join(s.repo, p))
+		tracked, _ := s.git("ls-tree", "--name-only", "HEAD", "--", p)
+		if statErr == nil || tracked != "" {
 			paths = append(paths, p)
 		}
 	}
@@ -216,19 +232,24 @@ func (s *memorySync) run() error {
 			s.problem(true, "%v", err)
 			return err
 		}
-		// A pathspec that matches nothing git knows of (an empty user/, say) makes
-		// `git commit -- <path>` fail, so keep only paths that hold tracked files.
-		var known []string
+		// Commit only the roots with staged changes: `git commit -- <root>` fails when
+		// git knows no file under it (an empty user/), and a root whose files were all
+		// deleted still matches, through HEAD.
+		staged, _ := s.git(append([]string{"diff", "--cached", "--name-only", "--"}, paths...)...)
+		var roots []string
 		for _, p := range paths {
-			if out, _ := s.git("ls-files", "--", p); out != "" {
-				known = append(known, p)
+			for _, f := range strings.Split(staged, "\n") {
+				if strings.HasPrefix(f, p+"/") {
+					roots = append(roots, p)
+					break
+				}
 			}
 		}
-		paths = known
+		paths = roots
 	}
 	if len(paths) > 0 {
 		// Only these paths: anything else a human has staged stays theirs to commit.
-		if _, err := s.git(append([]string{"diff", "--cached", "--quiet", "--"}, paths...)...); err != nil {
+		{
 			host, _ := os.Hostname()
 			host = strings.TrimSuffix(host, ".local")
 			msg := fmt.Sprintf("sync: %s %s", host, time.Now().Format(time.RFC3339))
@@ -330,6 +351,15 @@ func warnUnmigratedMemory(configDir, workDir string, extra []string) {
 	}
 	seen := map[string]bool{}
 	folders := append([]string{projectFolderOf(workDir)}, extra...)
+	// Claude Code keys memory by the repository, not the directory a session started
+	// in: a topic in a subdirectory or a worktree has its memory under the repo root's
+	// folder. Check the top level and the main checkout (for a worktree) too.
+	if top, err := exec.Command("git", "-C", workDir, "rev-parse", "--show-toplevel").Output(); err == nil {
+		folders = append(folders, projectFolderOf(strings.TrimSpace(string(top))))
+	}
+	if common, err := exec.Command("git", "-C", workDir, "rev-parse", "--path-format=absolute", "--git-common-dir").Output(); err == nil {
+		folders = append(folders, projectFolderOf(filepath.Dir(strings.TrimSpace(string(common)))))
+	}
 	for _, f := range folders {
 		if seen[f] {
 			continue

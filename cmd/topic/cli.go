@@ -228,8 +228,10 @@ func main() {
 	// and slack link/unlink canonicalise inside linkTopic and slackUnlinkTopic.)
 	switch cmd {
 	case "up", "down", "set-args", "status", "forget", "adopt", "move", "rename", "rebridge", "handoff-swap":
-		if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-			args = append([]string{canonicalName(p.topicsRoot, args[0])}, args[1:]...)
+		// The name is the first positional, which flags may precede (`forget --purge x`,
+		// `move --to work x`): skip them, and the values of those that take one.
+		if i := firstPositional(args); i >= 0 {
+			args = append(append([]string{}, args[:i]...), append([]string{canonicalName(p.topicsRoot, args[i])}, args[i+1:]...)...)
 		}
 	}
 	if cmd == "fork" {
@@ -347,6 +349,31 @@ func main() {
 	if err != nil {
 		fail("%v", err)
 	}
+}
+
+// flagsWithValue are the options, across the name-taking commands, whose next argument
+// is their value rather than a positional.
+var flagsWithValue = map[string]bool{
+	"--to": true, "--seed-from": true, "--pid": true, "--dir": true, "--title": true,
+	"--session-id": true, "--probe": true, "--exclude": true, "--focus": true,
+	"--brief": true, "--from": true,
+}
+
+// firstPositional is the index of the first argument that is not a flag or a flag's
+// value, or -1. Everything after `--` is claude's, never a name.
+func firstPositional(args []string) int {
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--":
+			return -1
+		case flagsWithValue[a]:
+			i++
+		case strings.HasPrefix(a, "-"):
+		default:
+			return i
+		}
+	}
+	return -1
 }
 
 // canonicalName is the display name stored in the record a name resolves to, or the

@@ -521,3 +521,12 @@ func TestSlugActsAsTheStoredName(t *testing.T) {
 		t.Errorf("set-args via another spelling did not reach the record: %v", got)
 	}
 }
+
+// Flags may come before the name: `forget --purge <slug>` must still act on the stored
+// name, or its live-topic guard checks the wrong tmux session.
+func TestSlugAfterFlagsActsAsTheStoredName(t *testing.T) {
+	e := newEnv(t)
+	e.seedTopic("org-rationalization", map[string]any{"name": "Org Rationalization", "dir": "/tmp", "sessionId": "s"})
+	mustContain(t, e.mustRun("forget", "--purge", "org-rationalization").out(), `"Org Rationalization"`,
+		"forget should speak of the stored name")
+}

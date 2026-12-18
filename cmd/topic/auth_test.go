@@ -83,3 +83,22 @@ func TestSignedOutIsAnAnswerNotAnError(t *testing.T) {
 		t.Error("a signed-out login should be warned about")
 	}
 }
+
+func TestFirstPositionalSkipsFlags(t *testing.T) {
+	cases := []struct {
+		args []string
+		want int
+	}{
+		{[]string{"x"}, 0},
+		{[]string{"--purge", "x"}, 1},
+		{[]string{"--to", "work", "x"}, 2},
+		{[]string{"--dry-run", "--to", "work", "x", "--copy"}, 3},
+		{[]string{"--", "x"}, -1},
+		{[]string{"--claim"}, -1},
+	}
+	for _, c := range cases {
+		if got := firstPositional(c.args); got != c.want {
+			t.Errorf("%v: got %d, want %d", c.args, got, c.want)
+		}
+	}
+}

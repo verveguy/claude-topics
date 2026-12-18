@@ -422,7 +422,6 @@ func isTerminal(f *os.File) bool {
 
 const loginExitMarker = "[topic: claude auth login exited "
 
-var loginDoneRe = regexp.MustCompile(`(?i)(login successful|logged in|signed in)`)
 var loginFailRe = regexp.MustCompile(`(?i)(couldn't log in|not accepted|error|failed|invalid)`)
 
 func finishRelogin(t authTarget, sess, code string) error {
@@ -450,7 +449,9 @@ func finishRelogin(t authTarget, sess, code string) error {
 	for range 60 {
 		time.Sleep(500 * time.Millisecond)
 		pane, _ = t.tmux("", "capture-pane", "-p", "-J", "-t", "="+sess+":")
-		if strings.Contains(pane, loginExitMarker) || loginDoneRe.MatchString(pane) {
+		// Wait for the exit marker, not the success text: "Login successful" is printed
+		// while claude is still on its way out, before its exit status is known.
+		if strings.Contains(pane, loginExitMarker) {
 			break
 		}
 	}
@@ -646,6 +647,11 @@ func typeIntoIdleSession(tn, text string) error {
 		return err
 	}
 	pane := string(out)
+	// A signed-out session sits idle with an empty box, but cannot act on anything:
+	// typing the alert there would lose it.
+	if signedOut(ansiRe.ReplaceAllString(pane, "")) {
+		return fmt.Errorf("it is signed out")
+	}
 	if strings.Contains(ansiRe.ReplaceAllString(pane, ""), "esc to interrupt") {
 		return fmt.Errorf("it is busy")
 	}

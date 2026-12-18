@@ -233,3 +233,19 @@ func TestHasAutoMemoryDirIgnoresUserScope(t *testing.T) {
 		t.Error("the user-scope catch-all counted as the project's own setting")
 	}
 }
+
+// A root whose tracked files are all gone still has deletions to commit and push.
+func TestMemorySyncCommitsADeletedRoot(t *testing.T) {
+	remote, a, _ := memoryFixture(t)
+	write(t, filepath.Join(a, "user", "CLAUDE.md"), "u\n")
+	if err := cmdMemorySync([]string{"--repo", a}); err != nil {
+		t.Fatal(err)
+	}
+	os.RemoveAll(filepath.Join(a, "user"))
+	if err := cmdMemorySync([]string{"--repo", a}); err != nil {
+		t.Fatal(err)
+	}
+	if out := run(t, remote, "git", "ls-tree", "--name-only", "HEAD", "--", "user"); out != "" {
+		t.Errorf("the deleted user/ is still on the remote: %q", out)
+	}
+}
