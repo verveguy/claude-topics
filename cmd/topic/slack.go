@@ -429,6 +429,9 @@ func linkTopic(home string, canRead func(string) error, configDir, topicsRoot, n
 	if !fileExists(topicFile(topicsRoot, name)) {
 		return nil, fmt.Errorf("no such topic: %q", name)
 	}
+	// The hub names the topic's tmux session from the link, so it must hold the stored
+	// name, not whatever spelling found the record.
+	name = canonicalName(topicsRoot, name)
 	if err := canRead(channel); err != nil {
 		return nil, err
 	}
@@ -476,6 +479,7 @@ func linkTopic(home string, canRead func(string) error, configDir, topicsRoot, n
 }
 
 func slackUnlinkTopic(configDir, topicsRoot, name string) error {
+	name = canonicalName(topicsRoot, name)
 	home, err := findSlackHome()
 	if err != nil {
 		return err

@@ -502,3 +502,31 @@ func TestRestoreRefusesNamesWithAllProfiles(t *testing.T) {
 		t.Errorf("names and --all-profiles accepted together:\n%s", r.out())
 	}
 }
+
+// A slug (or any spelling with the same slug) finds the record, so it must act as the
+// stored name: tmux sessions are named by display name, and a command that kept the
+// typed spelling found no session and reported a live topic "already down".
+func TestSlugActsAsTheStoredName(t *testing.T) {
+	e := newEnv(t)
+	e.seedTopic("org-rationalization", map[string]any{"name": "Org Rationalization", "dir": "/tmp", "sessionId": "s"})
+
+	r := e.mustRun("status", "org-rationalization")
+	if !strings.HasPrefix(r.stdout, "Org Rationalization") {
+		t.Errorf("status should head with the stored name, got:\n%s", r.stdout)
+	}
+	mustContain(t, e.mustRun("down", "org rationalization").out(), `"Org Rationalization"`,
+		"down should speak of the stored name")
+	e.mustRun("set-args", "ORG-RATIONALIZATION", "--", "--verbose")
+	if got, _ := e.readTopic("org-rationalization")["claudeArgs"].([]any); len(got) != 1 {
+		t.Errorf("set-args via another spelling did not reach the record: %v", got)
+	}
+}
+
+// Flags may come before the name: `forget --purge <slug>` must still act on the stored
+// name, or its live-topic guard checks the wrong tmux session.
+func TestSlugAfterFlagsActsAsTheStoredName(t *testing.T) {
+	e := newEnv(t)
+	e.seedTopic("org-rationalization", map[string]any{"name": "Org Rationalization", "dir": "/tmp", "sessionId": "s"})
+	mustContain(t, e.mustRun("forget", "--purge", "org-rationalization").out(), `"Org Rationalization"`,
+		"forget should speak of the stored name")
+}

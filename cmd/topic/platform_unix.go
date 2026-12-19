@@ -38,6 +38,12 @@ func lockFile(f *os.File) error { return syscall.Flock(int(f.Fd()), syscall.LOCK
 
 func unlockFile(f *os.File) { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }
 
+// tryLockFile takes an exclusive advisory lock on f without waiting: false if another
+// process holds it.
+func tryLockFile(f *os.File) bool {
+	return syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil
+}
+
 // childPids lists pid's direct children. A pane's shell starts its program directly,
 // so one level is enough here.
 func childPids(pid int) []int {

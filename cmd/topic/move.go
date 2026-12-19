@@ -264,6 +264,11 @@ func cmdMove(args []string) error {
 		moves = append(moves, mv{tr, filepath.Join(dst, "projects", rel, sid+".jsonl")})
 		fmt.Printf("  transcript %s…: -> %s/\n", truncate(sid, 8), filepath.Join(dst, "projects", rel))
 	}
+	var projDirs []string
+	for _, m := range moves {
+		projDirs = append(projDirs, filepath.Base(filepath.Dir(m.from)))
+	}
+	warnUnmigratedMemory(configDir, workDir, projDirs)
 
 	if dry {
 		fmt.Println()

@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>io.github.verveguy.claude-memory-sync</string>
+
+  <!--
+    Commits, pulls and pushes the shared Claude memory repo (`topic memory-sync`).
+
+    ONE per machine, not one per profile: memory belongs to the user, and every
+    profile reads the same repo. So there is no CLAUDE_CONFIG_DIR here.
+
+    It runs through `topic` rather than a shell script because the repo may be on an
+    external volume, behind macOS's Removable Volumes gate: `topic` is the signed
+    binary on the internal disk that holds that grant, and git inherits it.
+  -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>__HOME__/.local/bin/topic</string>
+    <string>memory-sync</string>
+  </array>
+
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StartInterval</key>
+  <integer>300</integer>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>HOME</key>
+    <string>__HOME__</string>
+    <key>TOPIC_MEMORY_REPO</key>
+    <string>__MEMORY_REPO__</string>
+  </dict>
+
+  <key>WorkingDirectory</key>
+  <string>__HOME__</string>
+
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/claude-memory-sync.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/claude-memory-sync.log</string>
+
+  <key>ProcessType</key>
+  <string>Background</string>
+</dict>
+</plist>

@@ -63,6 +63,9 @@ inside its own profile's `projects/`, so a registry moved on its own arrives unr
   trace of where the topic went.
 - It re-mints the topic's Remote Control bridge so it shows under the destination's account; see
   [Rename and Remote Control names](/claude-topics/topics/rename). `--keep-bridge` opts out.
+- Project **memory** does not move. If the source profile still holds memory for the topic's
+  directory and the project has no `autoMemoryDirectory`, `move` warns. See
+  [Memory sync](/claude-topics/running/memory-sync).
 - Stored [claude arguments](/claude-topics/topics/claude-args) travel with it, with a warning if they
   name channel sources the destination must also have configured.
 

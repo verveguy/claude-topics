@@ -52,6 +52,9 @@ spaces need quotes.
 | `daemon stop` / `start` / `remove "<name>"` | | stop on purpose, start again, or drop it |
 | `ensure-daemons` | | just the keeper pass |
 | `doctor` | | whether this binary can hold a macOS permission decision. [Code signing](/claude-topics/running/signing) |
+| `auth-status` | | when each Claude login ends, profiles and remote hosts. [Logins](/claude-topics/running/logins) |
+| `relogin <profile\|host>` | `--code <code>`, `--cancel` | sign in again; prints the URL, then takes the code |
+| `memory-sync` | `--repo <path>`, `-v` | commit, pull and push the shared memory repo. [Memory sync](/claude-topics/running/memory-sync) |
 
 ## Slack
 
@@ -88,6 +91,8 @@ commands above do. They are not part of the supported surface.
 | `TOPIC_UI_SOCKET` | pin `topic ui` to one fixed instance |
 | `NO_COLOR` | no colours in `topic ui` |
 | `TOPIC_TMUX` | Windows: the tmux to run |
+| `TOPIC_MEMORY_REPO` | the repo `memory-sync` syncs, instead of `~/dev/memory` |
+| `TOPIC_MEMORY_SYNC_STATE` | where `memory-sync` keeps its lock and last problem, instead of `~/Library/Caches/topic` |
 | `TOPIC_SLACK_HOME` | the Slack home, instead of the owning profile's `channels/slack` |
 | `TOPIC_SIGN_IDENTITY`, `TOPIC_IDENTIFIER`, `TOPIC_OUT` | build: codesign identity, signing identifier, output path |
 | `CLAUDE_TOPICS_REPO` | `topic-bootstrap`: where to clone the repo |

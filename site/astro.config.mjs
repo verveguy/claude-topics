@@ -54,6 +54,8 @@ export default defineConfig({
             { slug: 'running/daemons' },
             { slug: 'running/cycle' },
             { slug: 'running/restore' },
+            { slug: 'running/memory-sync' },
+            { slug: 'running/logins' },
             { slug: 'running/signing' },
             { slug: 'running/windows' },
           ],
