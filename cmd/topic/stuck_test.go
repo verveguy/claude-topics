@@ -89,3 +89,30 @@ func TestStuckDMOncePerRun(t *testing.T) {
 		t.Errorf("a new run should be reported again, got %d", len(sent))
 	}
 }
+
+func TestStuckNeedsBothSweepsAndTime(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		sweeps int
+		gap    time.Duration
+	}{
+		{"three sweeps seconds apart", 3, 5 * time.Second},
+		{"two sweeps hours apart", 2, 8 * time.Hour},
+	} {
+		cfg := filepath.Join(t.TempDir(), ".claude-work")
+		if err := os.MkdirAll(filepath.Join(cfg, "topics"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		sent := 0
+		old := sendOwnerDM
+		sendOwnerDM = func(string) (int, error) { sent++; return 1, nil }
+		now := time.Now()
+		for i := range c.sweeps {
+			noteStuck(cfg, map[string]bool{"A": true}, now.Add(time.Duration(i)*c.gap))
+		}
+		sendOwnerDM = old
+		if sent != 0 {
+			t.Errorf("%s: should not DM yet", c.name)
+		}
+	}
+}
