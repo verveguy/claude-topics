@@ -48,41 +48,46 @@ func waitingOnDialog(pane string) bool {
 	if len(lines) == 0 {
 		return false // nothing drawn, or the capture failed: not evidence of a dialog
 	}
-	text := strings.Join(lines, "\n")
-	if strings.Contains(text, "esc to interrupt") && !dialogHintRe.MatchString(lines[len(lines)-1]) {
-		return false // working
-	}
-	if strings.Contains(text, "detailed transcript") {
-		return false // the ctrl+o view, opened by someone at the keyboard
-	}
+	// Only the bottom lines say what the screen is. The same words higher up are just
+	// conversation, and must neither hide a dialog nor invent one.
 	for _, l := range lines[max(0, len(lines)-2):] {
 		if dialogHintRe.MatchString(l) {
 			return true
 		}
 	}
-	// The input box: a prompt line above the last rule, which has only a footer below it.
-	bottom := -1
-	for i := len(lines) - 1; i >= max(0, len(lines)-13); i-- {
-		if ruleRe.MatchString(lines[i]) {
-			bottom = i
-			break
-		}
-		if menuRe.MatchString(lines[i]) {
+	bottom := len(lines) - 1
+	for ; bottom >= 0 && !ruleRe.MatchString(lines[bottom]); bottom-- {
+		if menuRe.MatchString(lines[bottom]) {
 			return true // a menu without key hints
 		}
 	}
-	for i := bottom - 1; i >= 0; i-- {
-		if promptRe.MatchString(lines[i]) {
+	if hasInputBox(lines[:max(0, bottom)]) {
+		return false
+	}
+	for _, l := range lines[max(0, len(lines)-3):] {
+		// Working, or the ctrl+o view, which someone at the keyboard opened.
+		if strings.Contains(l, "esc to interrupt") || strings.Contains(l, "detailed transcript") {
 			return false
-		}
-		if ruleRe.MatchString(lines[i]) {
-			break
-		}
-		if i == 0 {
-			return false // a draft taller than the pane: its first line has scrolled off
 		}
 	}
 	return true
+}
+
+// hasInputBox takes the screen above the last rule, and reports whether it ends in the
+// input box: a rule, the prompt line, then only a draft's indented further lines. A draft
+// taller than the pane has scrolled its first line off, leaving nothing but those.
+func hasInputBox(above []string) bool {
+	i := len(above) - 1
+	for i >= 0 && strings.HasPrefix(above[i], " ") {
+		i--
+	}
+	if i < 0 {
+		return len(above) > 0
+	}
+	if !promptRe.MatchString(above[i]) {
+		return false
+	}
+	return i == 0 || ruleRe.MatchString(above[i-1])
 }
 
 // stuckTopic is one topic's run of consecutive sweeps spent waiting on a dialog.
