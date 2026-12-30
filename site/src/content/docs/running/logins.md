@@ -26,7 +26,7 @@ topic auth-status
 It covers every profile with an installed agent, plus any **remote hosts**. Claude Code gives
 the end as a window, and `topic` counts from its first day. The date needs Claude Code
 2.1.318 or later. An older one shows *end date unknown*, and is warned about only once it
-reports the login as expired.
+reports the login as expired or signed out.
 
 ### Remote hosts
 

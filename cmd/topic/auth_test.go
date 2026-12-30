@@ -218,3 +218,10 @@ func TestDMEachTriesEveryOwner(t *testing.T) {
 		t.Errorf("reaching nobody should be an error: %d, %v", n, err)
 	}
 }
+
+func TestLoginDMNamesEachLoginWithoutSlackMarkup(t *testing.T) {
+	msg := loginDMText("Dispatcher (work)", []string{"a", "b"}, []string{"work", "homebox"})
+	if !strings.Contains(msg, "`relogin work`, `relogin homebox`") || strings.ContainsAny(msg, "<>") {
+		t.Errorf("got %s", msg)
+	}
+}

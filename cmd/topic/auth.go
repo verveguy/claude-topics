@@ -826,7 +826,7 @@ func loginDMLine(t authTarget, li loginInfo, why string) string {
 func loginDMText(dispatcher string, lines, labels []string) string {
 	ask := "`relogin " + labels[0] + "`"
 	if len(labels) > 1 {
-		ask = "`relogin <target>` (" + strings.Join(labels, ", ") + ")"
+		ask = "`relogin " + strings.Join(labels, "`, `relogin ") + "`"
 	}
 	return "*[topic login check]* A Claude login needs renewing. Remote Control does not work once a sign-in has ended.\n" +
 		strings.Join(lines, "\n") + "\n" +
