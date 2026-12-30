@@ -398,6 +398,9 @@ func cmdAuthStatus(args []string) error {
 		if err != nil {
 			return err
 		}
+		if n == 0 {
+			return fmt.Errorf("no test DM sent: no Slack bridge is set up on this machine (topic slack setup)")
+		}
 		fmt.Printf("test DM sent to %d owner(s)\n", n)
 		return nil
 	}
@@ -825,7 +828,7 @@ func loginDMText(dispatcher string, lines, labels []string) string {
 	if len(labels) > 1 {
 		ask = "`relogin <target>` (" + strings.Join(labels, ", ") + ")"
 	}
-	return "*[topic login check]* A Claude sign-in ends soon. Remote Control stops when it does.\n" +
+	return "*[topic login check]* A Claude login needs renewing. Remote Control does not work once a sign-in has ended.\n" +
 		strings.Join(lines, "\n") + "\n" +
 		"To re-login from your phone, tell *" + dispatcher + "*: " + ask +
 		". It will send you the sign-in link. Replies in this DM do not reach the Dispatcher."
