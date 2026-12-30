@@ -111,6 +111,9 @@ func TestDailyCheckSendsOneSlackDM(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("posix shell")
 	}
+	// An empty tmux server: the alert must not reach a real Dispatcher (work).
+	t.Setenv("TMUX", "")
+	t.Setenv("TMUX_TMPDIR", t.TempDir())
 	bin := t.TempDir()
 	fake := "#!/bin/sh\necho 'Not logged in. Run claude auth login to authenticate.'\nexit 1\n"
 	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(fake), 0o755); err != nil {
@@ -197,5 +200,21 @@ func TestPowerShellHostCommands(t *testing.T) {
 	posix := authTarget{label: "box", host: &authHost{Name: "box", SSH: "box", Profile: ".claude-work"}}
 	if l := posix.claudeLine("auth", "status"); !strings.HasPrefix(l, `env CLAUDE_CONFIG_DIR="$HOME"/'.claude-work' `) {
 		t.Errorf("posix host profile: %s", l)
+	}
+}
+
+func TestDMEachTriesEveryOwner(t *testing.T) {
+	users := map[string]bool{"good": true, "bad": true, "good2": true}
+	n, err := dmEach(users, func(u string) error {
+		if u == "bad" {
+			return fmt.Errorf("user_not_found")
+		}
+		return nil
+	})
+	if n != 2 || err != nil {
+		t.Errorf("one bad user should not fail the rest: %d, %v", n, err)
+	}
+	if n, err := dmEach(map[string]bool{"bad": true}, func(string) error { return fmt.Errorf("down") }); n != 0 || err == nil {
+		t.Errorf("reaching nobody should be an error: %d, %v", n, err)
 	}
 }

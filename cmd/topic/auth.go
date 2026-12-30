@@ -139,7 +139,9 @@ func (t authTarget) claudeLine(args ...string) string {
 		bin = t.host.Claude
 	}
 	if t.ps() {
-		script := "$ProgressPreference='SilentlyContinue'; "
+		// Stop: a claude that cannot be found must fail the script. By default PowerShell
+		// carries on to `exit $LASTEXITCODE`, which is then null and exits 0.
+		script := "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; "
 		if t.host.Profile != "" {
 			script += "$env:CLAUDE_CONFIG_DIR = Join-Path $env:USERPROFILE " + psq(t.host.Profile) + "; "
 		} else {
@@ -381,7 +383,13 @@ func cmdAuthStatus(args []string) error {
 		// The daily check's DM, as it would read for the first login, labelled a test.
 		r := results[0]
 		why := r.li.needsAttention(now)
-		if why == "" {
+		switch {
+		case why != "":
+		case r.li.err != nil:
+			why = "could not be checked"
+		case r.li.ends == "":
+			why = "end date unknown"
+		default:
 			why = "ends " + r.li.ends
 		}
 		text := "*TEST, please ignore: nothing needs doing.* This is what a login warning looks like.\n" +
@@ -839,14 +847,26 @@ var sendOwnerDM = func(text string) (int, error) {
 		return 0, err
 	}
 	api := newRealSlack(cfg.botToken, slack.OptionHTTPClient(&http.Client{Timeout: 30 * time.Second}))
+	return dmEach(cfg.allowed, func(u string) error { _, _, err := api.dm(u, text); return err })
+}
+
+// dmEach tries every owner. It fails, to be retried, only if nobody was reached: one bad
+// user ID must not have the others sent the same DM again on every sweep.
+func dmEach(users map[string]bool, send func(string) error) (int, error) {
 	n := 0
-	for u := range cfg.allowed {
-		if _, _, err := api.dm(u, text); err != nil {
-			return n, err
+	var last error
+	for u := range users {
+		if err := send(u); err != nil {
+			fmt.Printf("Slack DM to %s failed: %v\n", u, err)
+			last = err
+			continue
 		}
 		n++
 	}
-	return n, nil
+	if n > 0 {
+		return n, nil
+	}
+	return 0, last
 }
 
 // dispatcherNameFor is the Dispatcher a profile runs, as ensure-dispatcher names it.
