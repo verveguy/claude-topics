@@ -421,6 +421,8 @@ func cmdEnsureDispatcher(args []string) error {
 	// the Dispatcher when one is about to end. Deferred, so it runs after
 	// the Dispatcher it reports to has been brought up. See auth.go.
 	defer checkLoginsDaily(name, configDir)
+	// A live session can still be unreachable, behind a dialog in its terminal. See stuck.go.
+	defer checkStuckSessions(configDir, topicsRoot)
 	if isUp(profileTag(configDir), name) {
 		// Up is not the same as working: a Dispatcher whose profile lost its sign-in sits
 		// at its prompt with Remote Control off. Say so on every sweep, and fail, so the

@@ -39,6 +39,11 @@ Each `ensure-dispatcher` run, idempotent and safe to run by hand from any sessio
    it, not before.
 4. **Runs the daemon keeper**, restarting this profile's registered
    [daemons](/claude-topics/running/daemons) that are down.
+5. **Looks for sessions waiting on a dialog.** Claude Code sometimes opens one in the terminal,
+   and until it is answered there, whatever you send from your phone hangs. A live topic that
+   shows one on three sweeps in a row (about 10 minutes) is logged. If the
+   [Slack bridge](/claude-topics/slack/setup) is set up, its allowed users also get one DM with
+   the command to attach. `topic` never answers a dialog: it may be a real permission question.
 
 ```bash
 topic ensure-dispatcher                               # any session can revive it
