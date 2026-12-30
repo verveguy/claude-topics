@@ -24,8 +24,10 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,6 +35,9 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf16"
+
+	"github.com/slack-go/slack"
 )
 
 const loginWarnDays = 5
@@ -51,6 +56,13 @@ type authHost struct {
 	SSH    string `json:"ssh"`
 	User   string `json:"user,omitempty"`
 	Claude string `json:"claude,omitempty"`
+	// Profile is the Claude config dir on the host, relative to its home
+	// (".claude-personal"): CLAUDE_CONFIG_DIR there. Empty is the host's default.
+	Profile string `json:"profile,omitempty"`
+	// Shell is "powershell" for a Windows host, whose ssh lands in PowerShell: commands
+	// go as -EncodedCommand, and a sign-in waits in a local tmux session running ssh -tt,
+	// since there is no tmux there. Empty is a POSIX shell.
+	Shell string `json:"shell,omitempty"`
 }
 
 func authHostsFile(configDir string) string {
@@ -85,7 +97,36 @@ func (t authTarget) describe() string {
 	if t.host.User != "" {
 		d += ", user " + t.host.User
 	}
+	if t.host.Profile != "" {
+		d += ", " + t.host.Profile
+	}
 	return d + ")"
+}
+
+func (t authTarget) ps() bool { return t.host != nil && strings.EqualFold(t.host.Shell, "powershell") }
+
+// psq quotes a PowerShell string literal.
+func psq(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+
+// psSSH is the ssh command line that runs a PowerShell script on a Windows host.
+// -EncodedCommand (base64 of UTF-16LE) gets it there with no quoting at all.
+func (t authTarget) psSSH(tty bool, script string) []string {
+	u := utf16.Encode([]rune(script))
+	b := make([]byte, 2*len(u))
+	for i, c := range u {
+		b[2*i], b[2*i+1] = byte(c), byte(c>>8)
+	}
+	remote := "powershell -NoProfile "
+	if !tty {
+		remote += "-NonInteractive "
+	}
+	remote += "-EncodedCommand " + base64.StdEncoding.EncodeToString(b)
+	args := []string{"ssh"}
+	if tty {
+		args = append(args, "-tt")
+	}
+	return append(args, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+		"-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2", t.host.SSH, remote)
 }
 
 func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
@@ -96,6 +137,19 @@ func (t authTarget) claudeLine(args ...string) string {
 	bin := "claude"
 	if t.host != nil && t.host.Claude != "" {
 		bin = t.host.Claude
+	}
+	if t.ps() {
+		script := "$ProgressPreference='SilentlyContinue'; "
+		if t.host.Profile != "" {
+			script += "$env:CLAUDE_CONFIG_DIR = Join-Path $env:USERPROFILE " + psq(t.host.Profile) + "; "
+		} else {
+			script += "Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue; "
+		}
+		script += "& " + psq(bin)
+		for _, a := range args {
+			script += " " + psq(a)
+		}
+		return script + "; exit $LASTEXITCODE"
 	}
 	var q []string
 	for _, a := range args {
@@ -110,7 +164,27 @@ func (t authTarget) claudeLine(args ...string) string {
 		}
 		return "env CLAUDE_CONFIG_DIR=" + shq(t.configDir) + " " + line
 	}
+	if t.host.Profile != "" {
+		return `env CLAUDE_CONFIG_DIR="$HOME"/` + shq(t.host.Profile) + " " + line
+	}
 	return line
+}
+
+// loginLine is what the relogin tmux session runs: claude auth login, then the exit
+// marker and a sleep that keep the pane readable once it has exited. For a Windows host
+// the session is local and runs ssh -tt; elsewhere it is on the target itself.
+func (t authTarget) loginLine(args ...string) string {
+	tail := `; echo "` + loginExitMarker + `$?]"; sleep 900`
+	if t.ps() {
+		var q []string
+		for _, a := range t.psSSH(true, t.claudeLine(args...)) {
+			q = append(q, shq(a))
+		}
+		return strings.Join(q, " ") + tail
+	}
+	// BROWSER=true: a browser on this machine is no use to someone on a phone, and on a
+	// headless host there is none.
+	return "BROWSER=true " + t.claudeLine(args...) + tail
 }
 
 // command runs a shell line in the target's context: here, or on the host over ssh
@@ -118,6 +192,10 @@ func (t authTarget) claudeLine(args ...string) string {
 func (t authTarget) command(ctx context.Context, line string) *exec.Cmd {
 	if t.host == nil {
 		return exec.CommandContext(ctx, "/bin/sh", "-c", line)
+	}
+	if t.ps() {
+		a := t.psSSH(false, line)
+		return exec.CommandContext(ctx, a[0], a[1:]...)
 	}
 	remote := "sh -c " + shq(line)
 	if t.host.User != "" {
@@ -147,8 +225,12 @@ func (t authTarget) run(timeout time.Duration, line, stdin string) (string, erro
 	return string(out), nil
 }
 
-// tmux runs tmux on the target: the local server, or the host user's.
+// tmux runs tmux on the target: the local server, or the host user's. A Windows host
+// has none: its sign-in session is local.
 func (t authTarget) tmux(stdin string, args ...string) (string, error) {
+	if t.ps() {
+		t = authTarget{label: t.label, configDir: t.configDir}
+	}
 	var q []string
 	for _, a := range args {
 		q = append(q, shq(a))
@@ -163,6 +245,7 @@ type loginInfo struct {
 	ends     string    // as Claude Code says it: "between 2026-12-26 and 2026-12-29"
 	earliest time.Time // the soonest it may end; zero if unknown
 	loggedIn bool
+	expired  bool  // "Login: Expired": signed in once, but that sign-in has ended
 	err      error // could not ask at all (ssh down, claude missing)
 }
 
@@ -170,12 +253,15 @@ var (
 	signInEndsRe = regexp.MustCompile(`(?m)^Sign-in ends:\s*(.+)$`)
 	isoDateRe    = regexp.MustCompile(`\d{4}-\d{2}-\d{2}(T[0-9:.]+Z)?`)
 	emailRe      = regexp.MustCompile(`(?m)^Email:\s*(\S+)`)
+	expiredRe    = regexp.MustCompile(`(?mi)^\s*Login:.*\bexpired\b`)
 )
 
 // parseAuthStatus reads `claude auth status --text`. The "Sign-in ends:" line needs
 // Claude Code 2.1.318 or later; its first date is the earliest the login may end.
 func parseAuthStatus(out string) loginInfo {
 	var li loginInfo
+	out = strings.ReplaceAll(out, "\r", "") // a Windows host's CRLF
+	li.expired = expiredRe.MatchString(out)
 	if m := emailRe.FindStringSubmatch(out); m != nil {
 		li.email = m[1]
 	}
@@ -209,6 +295,8 @@ func (li loginInfo) needsAttention(now time.Time) string {
 	switch {
 	case li.err != nil:
 		return ""
+	case li.expired:
+		return "has expired"
 	case !li.loggedIn:
 		return "is signed out"
 	case li.earliest.IsZero():
@@ -227,8 +315,10 @@ func (li loginInfo) summary(now time.Time) string {
 		return "could not check: " + li.err.Error()
 	case !li.loggedIn:
 		return "SIGNED OUT"
+	case li.expired:
+		return li.email + "  EXPIRED"
 	case li.ends == "":
-		return li.email + "  (no sign-in end reported: Claude Code older than 2.1.318?)"
+		return li.email + "  end date unknown (its Claude Code reports none: older than 2.1.318?)"
 	}
 	days := int(li.earliest.Sub(now).Hours() / 24)
 	return fmt.Sprintf("%s  ends %s  (%d days)", li.email, li.ends, days)
@@ -269,8 +359,9 @@ func cmdAuthStatus(args []string) error {
 	if err := authUnsupported(); err != nil {
 		return err
 	}
-	if len(args) > 0 {
-		return fmt.Errorf("usage: topic auth-status")
+	testDM := len(args) == 1 && args[0] == "--test-slack-dm"
+	if len(args) > 0 && !testDM {
+		return fmt.Errorf("usage: topic auth-status [--test-slack-dm]")
 	}
 	now := time.Now()
 	type res struct {
@@ -285,6 +376,22 @@ func cmdAuthStatus(args []string) error {
 	}
 	for range targets {
 		<-done
+	}
+	if testDM {
+		// The daily check's DM, as it would read for the first login, labelled a test.
+		r := results[0]
+		why := r.li.needsAttention(now)
+		if why == "" {
+			why = "ends " + r.li.ends
+		}
+		text := "*TEST, please ignore: nothing needs doing.* This is what a login warning looks like.\n" +
+			loginDMText(dispatcherNameFor(r.t.configDir), []string{loginDMLine(r.t, r.li, why)}, []string{r.t.label})
+		n, err := sendOwnerDM(text)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("test DM sent to %d owner(s)\n", n)
+		return nil
 	}
 	for _, r := range results {
 		fmt.Printf("  %-10s %s\n", r.t.label, r.li.summary(now))
@@ -363,11 +470,8 @@ func cmdRelogin(args []string) error {
 	if cur.email != "" {
 		loginArgs = append(loginArgs, "--email", cur.email)
 	}
-	// BROWSER=true: a browser on this machine is no use to someone on a phone, and on a
-	// headless host there is none.
-	// The exit marker, and the sleep after it, keep the pane readable once claude has
-	// exited, so finishRelogin can report what it said; it kills the session itself.
-	line := "BROWSER=true " + t.claudeLine(loginArgs...) + `; echo "` + loginExitMarker + `$?]"; sleep 900`
+	// finishRelogin reads what claude said from the pane, then kills the session itself.
+	line := t.loginLine(loginArgs...)
 	if _, err := t.tmux("", "new-session", "-d", "-s", sess, "-x", "500", "-y", "40", line); err != nil {
 		return fmt.Errorf("starting the sign-in on %s: %v", t.describe(), err)
 	}
@@ -461,7 +565,7 @@ func finishRelogin(t authTarget, sess, code string) error {
 	// date confirms it, but cannot be required: an old Claude Code reports none, and a
 	// second sign-in on the same day leaves the window's first day where it was.
 	exitedOK := strings.Contains(pane, loginExitMarker+"0]")
-	renewed := after.loggedIn && (exitedOK || (!after.earliest.IsZero() && after.earliest.After(before.earliest)))
+	renewed := after.loggedIn && !after.expired && (exitedOK || (!after.earliest.IsZero() && after.earliest.After(before.earliest)))
 	if !renewed {
 		// Leave the session for a second try only while it is still asking.
 		if strings.Contains(pane, loginExitMarker) {
@@ -519,6 +623,7 @@ func signedOutTopics(configDir string) []string {
 type loginCheckState struct {
 	Checked string `json:"checked"`           // the day the logins were last read
 	Pending string `json:"pending,omitempty"` // an alert not yet delivered
+	DM      string `json:"dm,omitempty"`      // the Slack DM for it, not yet sent
 }
 
 func loginStateFile(configDir string) string {
@@ -558,6 +663,7 @@ func checkLoginsDaily(dispatcher, configDir string) {
 	if s.Checked != today {
 		s.Checked = today
 		s.Pending = "" // a fresh reading replaces yesterday's undelivered alert
+		s.DM = ""
 		label := profileTag(configDir)
 		if label == "" {
 			label = "default"
@@ -567,13 +673,18 @@ func checkLoginsDaily(dispatcher, configDir string) {
 			h := h
 			targets = append(targets, authTarget{label: h.Name, configDir: configDir, host: &h})
 		}
-		var alerts []string
+		var alerts, dmLines, labels []string
 		for _, t := range targets {
 			li := t.login()
 			fmt.Printf("login check: %s: %s\n", t.label, li.summary(now))
 			if why := li.needsAttention(now); why != "" {
 				alerts = append(alerts, fmt.Sprintf("%s %s (re-login: topic relogin %s)", t.describe(), why, t.label))
+				dmLines = append(dmLines, loginDMLine(t, li, why))
+				labels = append(labels, t.label)
 			}
+		}
+		if len(dmLines) > 0 {
+			s.DM = loginDMText(dispatcher, dmLines, labels)
 		}
 		if len(alerts) > 0 {
 			s.Pending = "[topic login check] " + strings.Join(alerts, "; ") +
@@ -581,6 +692,18 @@ func checkLoginsDaily(dispatcher, configDir string) {
 				" Please tell the user with a push notification. To re-login from their phone: run" +
 				" `topic relogin <target>`, send them the URL, then run `topic relogin <target> --code '<code>'`" +
 				" with the code they send back."
+		}
+	}
+	if s.DM != "" {
+		// The Dispatcher may be busy for hours, and its push notifications do not reach
+		// the phone while its terminal is in use: the DM goes straight to the owners.
+		if n, err := sendOwnerDM(s.DM); err != nil {
+			fmt.Printf("login check: Slack DM not sent yet (%v); will retry\n", err)
+		} else {
+			if n > 0 {
+				fmt.Printf("login check: Slack DM sent to %d owner(s)\n", n)
+			}
+			s.DM = ""
 		}
 	}
 	if s.Pending != "" {
@@ -668,4 +791,68 @@ func typeIntoIdleSession(tn, text string) error {
 	}
 	time.Sleep(400 * time.Millisecond)
 	return tmuxRun("send-keys", "-t", exactTarget(tn), "Enter")
+}
+
+// loginDMLine names one login that wants attention, for the owners' Slack DM. Never a
+// sign-in URL or code: those stay between the Dispatcher and the user.
+func loginDMLine(t authTarget, li loginInfo, why string) string {
+	line := "• *" + t.label + "*"
+	if t.host != nil {
+		line += " (host " + t.host.SSH
+		if t.host.User != "" {
+			line += ", user " + t.host.User
+		}
+		line += ")"
+	} else {
+		line += " (profile)"
+	}
+	if li.email != "" {
+		line += ", " + li.email
+	}
+	return line + ": " + why
+}
+
+func loginDMText(dispatcher string, lines, labels []string) string {
+	ask := "`relogin " + labels[0] + "`"
+	if len(labels) > 1 {
+		ask = "`relogin <target>` (" + strings.Join(labels, ", ") + ")"
+	}
+	return "*[topic login check]* A Claude sign-in ends soon. Remote Control stops when it does.\n" +
+		strings.Join(lines, "\n") + "\n" +
+		"To re-login from your phone, tell *" + dispatcher + "*: " + ask +
+		". It will send you the sign-in link. Replies in this DM do not reach the Dispatcher."
+}
+
+// sendOwnerDM DMs the Slack bridge's allowed users (the owners) with the app's bot
+// token, without going through the hub: it works whether or not the hub is running.
+// No Slack set up on this machine sends nothing and is not an error. A var, for tests.
+var sendOwnerDM = func(text string) (int, error) {
+	home, err := findSlackHome()
+	if err != nil {
+		if strings.Contains(err.Error(), "no Slack bridge") {
+			return 0, nil
+		}
+		return 0, err
+	}
+	cfg, err := loadSlackConfig(home)
+	if err != nil {
+		return 0, err
+	}
+	api := newRealSlack(cfg.botToken, slack.OptionHTTPClient(&http.Client{Timeout: 30 * time.Second}))
+	n := 0
+	for u := range cfg.allowed {
+		if _, _, err := api.dm(u, text); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
+
+// dispatcherNameFor is the Dispatcher a profile runs, as ensure-dispatcher names it.
+func dispatcherNameFor(configDir string) string {
+	if tag := profileTag(configDir); tag != "" {
+		return fmt.Sprintf("Dispatcher (%s)", tag)
+	}
+	return "Dispatcher"
 }

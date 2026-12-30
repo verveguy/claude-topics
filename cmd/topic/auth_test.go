@@ -1,11 +1,15 @@
 package main
 
 import (
+	"encoding/base64"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 )
 
 func TestParseAuthStatus(t *testing.T) {
@@ -100,5 +104,98 @@ func TestFirstPositionalSkipsFlags(t *testing.T) {
 		if got := firstPositional(c.args); got != c.want {
 			t.Errorf("%v: got %d, want %d", c.args, got, c.want)
 		}
+	}
+}
+
+func TestDailyCheckSendsOneSlackDM(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("posix shell")
+	}
+	bin := t.TempDir()
+	fake := "#!/bin/sh\necho 'Not logged in. Run claude auth login to authenticate.'\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cfg := filepath.Join(t.TempDir(), ".claude-work")
+	if err := os.MkdirAll(filepath.Join(cfg, "topics"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var sent []string
+	fail := true
+	old := sendOwnerDM
+	defer func() { sendOwnerDM = old }()
+	sendOwnerDM = func(text string) (int, error) {
+		if fail {
+			return 0, fmt.Errorf("network down")
+		}
+		sent = append(sent, text)
+		return 1, nil
+	}
+	checkLoginsDaily("Dispatcher (work)", cfg) // DM fails: kept for the next sweep
+	if s := readLoginState(cfg); s.DM == "" {
+		t.Fatal("an undelivered DM should be kept")
+	}
+	fail = false
+	checkLoginsDaily("Dispatcher (work)", cfg) // same day: sends the kept DM, no re-read
+	checkLoginsDaily("Dispatcher (work)", cfg) // and not again
+	if len(sent) != 1 {
+		t.Fatalf("want exactly one DM, got %d", len(sent))
+	}
+	for _, want := range []string{"*work* (profile)", "is signed out", "Dispatcher (work)", "`relogin work`"} {
+		if !strings.Contains(sent[0], want) {
+			t.Errorf("DM lacks %q:\n%s", want, sent[0])
+		}
+	}
+	if strings.Contains(sent[0], "http") {
+		t.Errorf("DM must not carry a link:\n%s", sent[0])
+	}
+	if readLoginState(cfg).Pending == "" {
+		t.Error("the Dispatcher alert should still be kept for its session")
+	}
+}
+
+func TestWindowsHostStatus(t *testing.T) {
+	li := parseAuthStatus("Login method: Claude Max account\r\nEmail: you@home.com\r\n")
+	if !li.loggedIn || li.email != "you@home.com" || li.ends != "" {
+		t.Fatalf("got %+v", li)
+	}
+	if s := li.summary(time.Now()); !strings.Contains(s, "end date unknown") {
+		t.Errorf("no end date should say so, got %q", s)
+	}
+	li = parseAuthStatus("Login method: Claude Max account\r\nLogin: Expired\r\nEmail: you@home.com\r\n")
+	if !li.expired || li.needsAttention(time.Now()) != "has expired" {
+		t.Errorf("an expired login should be warned about: %+v", li)
+	}
+}
+
+func TestPowerShellHostCommands(t *testing.T) {
+	h := &authHost{Name: "winbox", SSH: "winbox", Profile: ".claude-work", Shell: "powershell"}
+	tg := authTarget{label: "winbox", host: h}
+	script := tg.claudeLine("auth", "login", "--email", "o'brien@x.com")
+	for _, want := range []string{`Join-Path $env:USERPROFILE '.claude-work'`, `& 'claude' 'auth' 'login' '--email' 'o''brien@x.com'`, "exit $LASTEXITCODE"} {
+		if !strings.Contains(script, want) {
+			t.Errorf("script lacks %q:\n%s", want, script)
+		}
+	}
+	a := tg.psSSH(false, "Write-Output 'hé'")
+	enc := a[len(a)-1][strings.LastIndex(a[len(a)-1], " ")+1:]
+	raw, err := base64.StdEncoding.DecodeString(enc)
+	if err != nil || len(raw)%2 != 0 {
+		t.Fatalf("bad encoding %q: %v", enc, err)
+	}
+	u := make([]uint16, len(raw)/2)
+	for i := range u {
+		u[i] = uint16(raw[2*i]) | uint16(raw[2*i+1])<<8
+	}
+	if got := string(utf16.Decode(u)); got != "Write-Output 'hé'" {
+		t.Errorf("round trip gave %q", got)
+	}
+	if l := tg.loginLine("auth", "login"); !strings.HasPrefix(l, "'ssh' '-tt'") || strings.Contains(l, "BROWSER") {
+		t.Errorf("a Windows sign-in should run ssh -tt in a local session: %s", l)
+	}
+	posix := authTarget{label: "box", host: &authHost{Name: "box", SSH: "box", Profile: ".claude-work"}}
+	if l := posix.claudeLine("auth", "status"); !strings.HasPrefix(l, `env CLAUDE_CONFIG_DIR="$HOME"/'.claude-work' `) {
+		t.Errorf("posix host profile: %s", l)
 	}
 }
