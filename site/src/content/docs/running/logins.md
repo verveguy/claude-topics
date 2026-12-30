@@ -25,7 +25,8 @@ topic auth-status
 
 It covers every profile with an installed agent, plus any **remote hosts**. Claude Code gives
 the end as a window, and `topic` counts from its first day. The date needs Claude Code
-2.1.318 or later.
+2.1.318 or later. An older one shows *end date unknown*, and is warned about only once it
+reports the login as expired or signed out.
 
 ### Remote hosts
 
@@ -34,14 +35,21 @@ has a login too. List it in a profile's `topics/auth-hosts.json`:
 
 ```json
 [
-  {"name": "homebox", "ssh": "homebox", "user": "ops", "claude": "~/.local/bin/claude"}
+  {"name": "homebox", "ssh": "homebox", "user": "ops", "claude": "~/.local/bin/claude"},
+  {"name": "winbox", "ssh": "winbox", "profile": ".claude-work", "shell": "powershell"}
 ]
 ```
 
 `topic` reaches it with `ssh <ssh>` (in batch mode, so a key must work without a prompt).
 With `user` set, it runs `sudo -n -u <user>` there, which needs passwordless sudo.
-`claude` is the path on the host, and `~` means that user's home. The host is checked
-along with the profile whose file lists it.
+`claude` is the path on the host, and `~` means that user's home. `profile` is the Claude
+config directory on the host, relative to its home (its `CLAUDE_CONFIG_DIR`). Leave it out for
+the host's default. The host is checked along with the profile whose file lists it.
+
+For a **Windows host**, whose ssh lands in PowerShell, set `"shell": "powershell"`. Commands
+go as `powershell -EncodedCommand`, so nothing needs quoting. Windows has no tmux, so the
+sign-in from `topic relogin winbox` waits in a local tmux session that runs `ssh -tt` to the
+host. `user` (sudo) does not apply there.
 
 ## The warning
 
@@ -52,6 +60,18 @@ the command that fixes it, and asks the Dispatcher to send you a push notificati
 typed only when the Dispatcher is idle and its input box is empty: never into a running
 turn, never over a draft. Otherwise it waits for a later sweep. The check logs one line per
 login to the Dispatcher's log.
+
+If the [Slack bridge](/claude-topics/slack/setup) is set up on the machine, the same check also
+sends its allowed users a **Slack DM** directly, with the app's bot token. It goes once a day
+while the warning lasts, and doesn't wait for the Dispatcher or the Slack hub. A Dispatcher's
+own push notifications don't reach the phone while its terminal is active, so the DM is the
+reliable channel. The DM names the login, when it ends, and what to tell the Dispatcher
+(`relogin work`). It never carries a sign-in link or code. Replies in that DM don't reach the
+Dispatcher, so send the request to the Dispatcher itself. It needs only the `im:write` scope
+the bridge already has.
+
+`topic auth-status --test-slack-dm` sends one DM, labelled as a test, showing what a warning
+looks like.
 
 ## Signing in again
 

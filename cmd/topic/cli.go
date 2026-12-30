@@ -132,10 +132,13 @@ what makes hand-off possible.
                               Chat with topics from Slack, one channel per topic.
                               setup once, then: topic slack link "<name>" <channel>.
                               A message to a down topic can start it (reply up).
-  topic auth-status           When each Claude login ends: every profile with an
+  topic auth-status [--test-slack-dm]
+                              When each Claude login ends: every profile with an
                               agent, plus the remote hosts in each profile's
                               topics/auth-hosts.json. Sign-ins end on a fixed date;
-                              the keeper warns the Dispatcher 5 days ahead.
+                              the keeper warns the Dispatcher 5 days ahead,
+                              and DMs the Slack owners if the bridge is set up.
+                              --test-slack-dm sends them one test warning.
   topic relogin <profile|host> [--code <code> | --cancel]
                               Sign a profile or host in again. Prints the sign-in
                               URL; finish with --code and the code the page shows
